@@ -68,10 +68,13 @@ python3 fetch-news.py --prune-dry        # 演练清理，只打印数量
 
 ## 定时运行
 
+> 路径约定：Linux 统一部署在 `/opt/daily-news`，Windows 统一放在 `D:\daily-news-60s`，下文示例按此约定书写。
+
+
 cron（每天 10:00）：
 
 ```cron
-0 10 * * * /path/to/每日新闻60秒/run-daily.sh
+0 10 * * * /opt/daily-news/run-daily.sh
 ```
 
 或 systemd timer：
