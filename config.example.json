@@ -1,0 +1,33 @@
+{
+  "min_news_count": 10,
+  "retry_times": 12,
+  "retry_interval_sec": 180,
+  "download_image": true,
+  "webhook": "",
+  "retention_days": 14,
+  "fallback_enabled": true,
+  "fallback_max_items": 15,
+  "fallback_lookback_hours": 40,
+  "fallback_feeds": [
+    "https://www.chinanews.com.cn/rss/scroll-news.xml",
+    "https://www.chinanews.com.cn/rss/china.xml"
+  ],
+  "email": {
+    "enabled": false,
+    "smtp_host": "smtp.qq.com",
+    "smtp_port": 465,
+    "use_ssl": true,
+    "user": "your@qq.com",
+    "password": "SMTP 授权码（不是登录密码）",
+    "sender_name": "每日新闻",
+    "recipients": ["your@qq.com"],
+    "send_on_failure": true,
+    "attach_image": true
+  },
+  "dirs": {
+    "daily": "daily",
+    "table": "table",
+    "images": "images",
+    "logs": "logs"
+  }
+}

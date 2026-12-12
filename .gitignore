@@ -1,0 +1,11 @@
+# 运行时数据，不入库
+config.json
+state.json
+daily/
+images/
+table/
+logs/
+
+# Python
+__pycache__/
+*.pyc
