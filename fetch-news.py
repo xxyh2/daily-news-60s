@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""每日新闻抓取器：60s 主源（多链路）→ 中新网 RSS 兜底 → 日报/表格/长图/邮件。
+"""每日新闻抓取器：60s 主源（多链路）+ 中新网 RSS 补充 → 日报/表格/长图/邮件。
 
 产出 daily/YYYY-MM-DD.md、table/每日新闻.csv、images/*.png；失败写告警文件、推 webhook、发告警邮件。
 保留最近 retention_days 天（默认 14），每天跑完自动清理。
@@ -53,7 +53,8 @@ DEFAULT_CONFIG = {
     "backfill_days": 1,
     "retention_days": 14,
     "fallback_enabled": True,
-    "fallback_max_items": 15,
+    "merge_fallback": True,
+    "fallback_max_items": 30,
     "fallback_lookback_hours": 40,
     "fallback_feeds": [
         "https://www.chinanews.com.cn/rss/scroll-news.xml",
@@ -203,17 +204,20 @@ def render_md(title: str, intro: str, items: list[str], footers: list[str]) -> s
     return "\n".join(lines) + "\n"
 
 
-def render_60s_md(data: dict, date_str: str, image_rel: str | None) -> str:
-    footers = []
-    if data.get("link"):
-        footers.append(f"原文：{data['link']}")
-    if image_rel:
-        footers.append(f"长图：{image_rel}")
-    if data.get("created"):
-        footers.append(f"数据发布时间：{data['created']}")
-    footers += ["数据来源：vikiboss/60s-static-host", f"抓取时间：{now_str()}"]
-    return render_md(f"每天 60 秒读懂世界 · {date_str}", (data.get("tip") or "").strip(),
-                     [str(item).strip() for item in data["news"]], footers)
+def norm_key(text: str) -> str:
+    return re.sub(r"[\W_]+", "", text or "")[:14]
+
+
+def merge_extra(news: list[str], extra: list[dict]) -> list[dict]:
+    """把中新网条目并进来，剔除与 60s 正文重复的部分"""
+    keys = " ".join(norm_key(n) for n in news)
+    out = []
+    for it in extra:
+        k = norm_key(it["title"])
+        if len(k) >= 8 and k in keys:
+            continue
+        out.append(it)
+    return out
 
 
 # ---------------- 中新网兜底源 ----------------
@@ -257,6 +261,27 @@ def render_fallback_md(items: list[dict], date_str: str, reason: str) -> str:
         [f"[{it['title']}]({it['link']}) — {it['dt'].strftime('%m-%d %H:%M')}" for it in items],
         ["数据来源：中新网 RSS（www.chinanews.com.cn）", f"兜底原因：{reason}",
          f"抓取时间：{now_str()}", "说明：60s 数据恢复后，本文件会被自动替换为正式日报"])
+
+
+def render_digest_md(date_str: str, data: dict, extras: list[dict],
+                     image_rel: str | None) -> str:
+    """60s 正文 + 中新网补充快讯合成一份日报，条目不再截断在 15 条"""
+    news = [str(n).strip() for n in data["news"]]
+    items = news + [f"[{it['title']}]({it['link']}) — {it['dt'].strftime('%m-%d %H:%M')}"
+                    for it in extras]
+    footers = []
+    if data.get("link"):
+        footers.append(f"原文：{data['link']}")
+    if image_rel:
+        footers.append(f"长图：{image_rel}")
+    if data.get("created"):
+        footers.append(f"数据发布时间：{data['created']}")
+    footers.append(f"数据来源：vikiboss/60s-static-host（{len(news)} 条）")
+    if extras:
+        footers.append(f"补充快讯：中新网 RSS（{len(extras)} 条，按发布时间倒序）")
+    footers.append(f"抓取时间：{now_str()}")
+    return render_md(f"每天 60 秒读懂世界 · {date_str}", (data.get("tip") or "").strip(),
+                     items, footers)
 
 
 # ---------------- 落盘：日报 / 表格 / 状态 ----------------
@@ -496,11 +521,14 @@ def image_only_mail(cfg: dict, subject: str, image_rel: str | None) -> bool | No
     return None
 
 
-def mail_daily(cfg: dict, date_str: str, data: dict, image_rel: str | None) -> bool:
+def mail_daily(cfg: dict, date_str: str, data: dict, image_rel: str | None,
+               extras: list[dict] | None = None) -> bool:
+    extras = extras or []
     subject = f"每天60秒读懂世界 · {date_str}"
-    sent = image_only_mail(cfg, subject, image_rel)
-    if sent is not None:
-        return sent
+    if not extras:
+        sent = image_only_mail(cfg, subject, image_rel)
+        if sent is not None:
+            return sent
 
     tip = (data.get("tip") or "").strip()
     news = [str(n).strip() for n in data["news"]]
@@ -508,21 +536,36 @@ def mail_daily(cfg: dict, date_str: str, data: dict, image_rel: str | None) -> b
     if tip:
         lines += [f"微语：{tip}", ""]
     lines += [f"{i}. {n}" for i, n in enumerate(news, 1)]
+    if extras:
+        lines += ["", f"补充快讯（中新网，{len(extras)} 条）："]
+        lines += [f"{len(news) + i}. {it['title']}  {it['dt'].strftime('%m-%d %H:%M')}\n"
+                  f"   {it['link']}" for i, it in enumerate(extras, 1)]
     if data.get("link"):
         lines += ["", f"原文：{data['link']}"]
-    lines += ["", "数据来源：vikiboss/60s-static-host", f"抓取时间：{now_str()}"]
+    src = "数据来源：vikiboss/60s-static-host" + ("、中新网 RSS" if extras else "")
+    lines += ["", src, f"抓取时间：{now_str()}"]
 
     items_html = "".join(f'<li style="{LI_STYLE}">{esc(n)}</li>' for n in news)
+    extra_html = ""
+    if extras:
+        extra_html = ('<div style="margin-top:26px;color:#8b949e;font-size:13px">'
+                      f'补充快讯 · 中新网（{len(extras)} 条）</div>'
+                      + MAIL_OL.format("".join(
+                          f'<li style="{LI_STYLE}">{esc(it["title"])} '
+                          f'<span style="color:#8b949e;font-size:12px">'
+                          f'{it["dt"].strftime("%m-%d %H:%M")}</span><br>'
+                          f'<a href="{esc(it["link"])}" style="color:#0969da;font-size:12px">'
+                          f'原文</a></li>' for it in extras)))
     image_html = MAIL_IMG if image_rel else ""
     inner = (f'<div style="color:#8b949e;font-size:13px;letter-spacing:.5px">每日新闻</div>'
              f'<h1 style="font-size:21px;margin:6px 0 0;font-weight:600">每天 60 秒读懂世界</h1>'
              f'<div style="color:#8b949e;font-size:13px;margin-top:4px">{date_str}</div>'
              f"{tip_block(tip)}"
-             f"{MAIL_OL.format(items_html)}{image_html}")
+             f"{MAIL_OL.format(items_html)}{image_html}{extra_html}")
     footer = ""
     if data.get("link"):
         footer += f'<a href="{esc(data["link"])}" style="color:#0969da">查看原文</a><br>'
-    footer += "数据来源：vikiboss/60s-static-host<br>" + f"抓取时间：{now_str()}"
+    footer += esc(src) + "<br>" + f"抓取时间：{now_str()}"
     return send_mail(cfg, subject, "\n".join(lines), mail_shell(inner, footer),
                      rel_path(image_rel) if image_rel else None)
 
@@ -670,13 +713,24 @@ def process_date(date_str: str, cfg: dict, force: bool, retry: bool,
 
     if data:
         image_rel = download_image(data, date_str) if cfg["download_image"] else None
-        records = [("新闻", str(i), str(n).strip(), "60s")
-                   for i, n in enumerate(data["news"], 1)]
+        news = [str(n).strip() for n in data["news"]]
+
+        # 60s 正文之外再并一段中新网快讯；历史日期不回补当日之外的快讯
+        extras: list[dict] = []
+        if cfg.get("merge_fallback", True) and date_str == today_str():
+            raw, fb_err = fetch_fallback_items(cfg)
+            if fb_err:
+                log(f"补充源部分失败：{fb_err}", "WARN")
+            extras = merge_extra(news, raw)
+            log(f"已合并中新网快讯 {len(extras)} 条（与 60s 去重后）")
+
+        records = [("新闻", str(i), n, "60s") for i, n in enumerate(news, 1)]
+        records += [("快讯", str(i), it["title"], "中新网") for i, it in enumerate(extras, 1)]
         if data.get("tip"):
             records.append(("微语", "", data["tip"].strip(), "60s"))
-        _publish(date_str, render_60s_md(data, date_str, image_rel), records, "60s")
+        _publish(date_str, render_digest_md(date_str, data, extras, image_rel), records, "60s")
         update_state(date_str, "60s")
-        mail_once(cfg, date_str, lambda: mail_daily(cfg, date_str, data, image_rel))
+        mail_once(cfg, date_str, lambda: mail_daily(cfg, date_str, data, image_rel, extras))
         return True
 
     # 2) 中新网兜底

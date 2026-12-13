@@ -6,7 +6,8 @@
   "webhook": "",
   "retention_days": 14,
   "fallback_enabled": true,
-  "fallback_max_items": 15,
+  "merge_fallback": true,
+  "fallback_max_items": 30,
   "fallback_lookback_hours": 40,
   "fallback_feeds": [
     "https://www.chinanews.com.cn/rss/scroll-news.xml",

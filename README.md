@@ -7,7 +7,8 @@
 ## 特性
 
 - **多链路主源**：raw.githubusercontent → jsDelivr → jsdmirror → 官方接口，依次尝试，任一成功即返回
-- **自动兜底**：主源当天没数据时改抓中新网滚动新闻 RSS，标题标注「兜底源」；主源恢复后下次运行自动升级成正版
+- **两会要闻合并**：60s 的 15 条正文之后，自动再并一段中新网滚动快讯，统一编号成一份日报，总条数不再卡在 15 条；与 60s 内容重复的条目会被剔除
+- **自动兜底**：60s 当天完全没数据时，整篇改用中新网 RSS 生成，标题标注「兜底源」；主源恢复后下次运行自动升级成正版+快讯的合并版
 - **幂等落盘**：同一天重复运行不会产生重复行，按日期先删后写
 - **数据保留**：默认只保留 14 天，每天跑完自动清理过期日报、长图、表格行和状态记录
 - **邮件推送**：正文只有当日长图，长图缺失时回退文字版；同一天只发一次
@@ -39,8 +40,9 @@ state.json               运行状态（最后成功日期、发信记录）
 | `retry_times` / `retry_interval_sec` | 12 / 180 | 当天抓取失败的重试次数与间隔 |
 | `download_image` | true | 是否下载当日长图 |
 | `retention_days` | 14 | 数据保留天数，`0` 表示不清理 |
-| `fallback_enabled` | true | 主源失败时是否走中新网兜底 |
-| `fallback_max_items` / `fallback_lookback_hours` | 15 / 40 | 兜底取多少条、回看多少小时 |
+| `fallback_enabled` | true | 60s 完全失败时是否整篇改用中新网 |
+| `merge_fallback` | true | 60s 正常时是否再并一段中新网快讯 |
+| `fallback_max_items` / `fallback_lookback_hours` | 30 / 40 | 中新网取多少条、回看多少小时（默认 30 条，不再限 15） |
 | `webhook` | 空 | 群机器人地址，留空不推送 |
 | `email.*` | 关闭 | 填了 `user` / `password` / `recipients` 且 `enabled=true` 才发信 |
 
