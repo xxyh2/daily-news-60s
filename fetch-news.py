@@ -35,6 +35,9 @@ CST = timezone(timedelta(hours=8))
 FALLBACK_MARK = "兜底源"
 CSV_HEADER = ["日期", "类型", "序号", "内容", "来源"]
 DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+esc = html.escape
+DIRS: dict[str, str] = {}
+LOG_FILE = ""
 
 # 60s 多链路，按顺序尝试
 SOURCES_60S = [
@@ -45,57 +48,31 @@ SOURCES_60S = [
 ]
 
 DEFAULT_CONFIG = {
-    "min_news_count": 10,
-    "retry_times": 12,
-    "retry_interval_sec": 180,
-    "download_image": True,
-    "webhook": "",
-    "backfill_days": 1,
-    "retention_days": 14,
-    "fallback_enabled": True,
-    "merge_fallback": True,
-    "fallback_max_items": 30,
-    "fallback_lookback_hours": 40,
-    "fallback_feeds": [
-        "https://www.chinanews.com.cn/rss/scroll-news.xml",
-        "https://www.chinanews.com.cn/rss/china.xml",
-    ],
-    "email": {
-        "enabled": False,
-        "smtp_host": "smtp.qq.com",
-        "smtp_port": 465,
-        "use_ssl": True,
-        "user": "",
-        "password": "",
-        "sender_name": "每日新闻",
-        "recipients": [],
-        "send_on_failure": True,
-        "attach_image": True,
-    },
+    "min_news_count": 10, "retry_times": 12, "retry_interval_sec": 180,
+    "download_image": True, "webhook": "", "backfill_days": 1, "retention_days": 14,
+    "fallback_enabled": True, "merge_fallback": True,
+    "fallback_max_items": 30, "fallback_lookback_hours": 40,
+    "fallback_feeds": ["https://www.chinanews.com.cn/rss/scroll-news.xml",
+                       "https://www.chinanews.com.cn/rss/china.xml"],
+    "email": {"enabled": False, "smtp_host": "smtp.qq.com", "smtp_port": 465,
+              "use_ssl": True, "user": "", "password": "", "sender_name": "每日新闻",
+              "recipients": [], "send_on_failure": True, "attach_image": True},
     "dirs": {"daily": "daily", "table": "table", "images": "images", "logs": "logs"},
 }
-
-DIRS: dict[str, str] = {}
-LOG_FILE = ""
-
 
 # ---------------- 基础设施 ----------------
 
 def now_str() -> str:
     return datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S")
 
-
 def today_str() -> str:
     return datetime.now(CST).strftime("%Y-%m-%d")
-
 
 def rel_path(rel: str) -> str:
     return os.path.join(BASE_DIR, rel)
 
-
 def ensure_dir(path: str) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-
 
 def log(msg: str, level: str = "INFO") -> None:
     line = f"[{now_str()}] [{level}] {msg}"
@@ -106,7 +83,6 @@ def log(msg: str, level: str = "INFO") -> None:
             f.write(line + "\n")
     except Exception:
         pass
-
 
 def load_config() -> dict:
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
@@ -119,15 +95,12 @@ def load_config() -> dict:
             print(f"配置读取失败，使用默认配置：{e}")
     return cfg
 
-
 def http_get(url: str, timeout: int = 20) -> bytes:
     req = urllib.request.Request(url, headers={
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) daily-news-fetcher/1.2",
-        "Accept": "application/json,application/xml,text/xml,image/*,*/*",
-    })
+        "Accept": "application/json,application/xml,text/xml,image/*,*/*"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
-
 
 # ---------------- 60s 主源 ----------------
 
@@ -139,10 +112,7 @@ def validate_60s(data: dict, target: str, cfg: dict) -> str:
     if len(news) < cfg["min_news_count"]:
         return f"新闻条数不足：{len(news)} < {cfg['min_news_count']}"
     got = str(data.get("date") or "")
-    if got and got != target:
-        return f"日期不匹配：返回 {got}，期望 {target}"
-    return ""
-
+    return f"日期不匹配：返回 {got}，期望 {target}" if got and got != target else ""
 
 def fetch_60s(date_str: str, cfg: dict, retry: bool = False) -> tuple[dict | None, str]:
     """依次尝试各链路；retry=True 时按 retry_times 轮询，等当天数据发布"""
@@ -173,7 +143,6 @@ def fetch_60s(date_str: str, cfg: dict, retry: bool = False) -> tuple[dict | Non
             time.sleep(cfg["retry_interval_sec"])
     return None, err
 
-
 def download_image(data: dict, date_str: str) -> str | None:
     url = data.get("image") or data.get("cover")
     if not url:
@@ -192,35 +161,7 @@ def download_image(data: dict, date_str: str) -> str | None:
         log(f"长图下载失败（不影响正文）：{e}", "WARN")
         return None
 
-
-def render_md(title: str, intro: str, items: list[str], footers: list[str]) -> str:
-    """统一日报版式：# 标题 / > 导语 / ## 今日要闻 / 列表 / --- / 脚注"""
-    lines = [f"# {title}", ""]
-    if intro:
-        lines += [f"> {intro}", ""]
-    lines += ["## 今日要闻", ""]
-    lines += [f"{i}. {s}" for i, s in enumerate(items, 1)]
-    lines += ["", "---", ""] + [f"- {f}" for f in footers]
-    return "\n".join(lines) + "\n"
-
-
-def norm_key(text: str) -> str:
-    return re.sub(r"[\W_]+", "", text or "")[:14]
-
-
-def merge_extra(news: list[str], extra: list[dict]) -> list[dict]:
-    """把中新网条目并进来，剔除与 60s 正文重复的部分"""
-    keys = " ".join(norm_key(n) for n in news)
-    out = []
-    for it in extra:
-        k = norm_key(it["title"])
-        if len(k) >= 8 and k in keys:
-            continue
-        out.append(it)
-    return out
-
-
-# ---------------- 中新网兜底源 ----------------
+# ---------------- 中新网补充 / 兜底源 ----------------
 
 def fetch_fallback_items(cfg: dict) -> tuple[list[dict], str]:
     """从中新网 RSS 取最近新闻，按发布时间倒序，去重后取前 N 条"""
@@ -229,7 +170,6 @@ def fetch_fallback_items(cfg: dict) -> tuple[list[dict], str]:
     items: list[dict] = []
     seen: set[str] = set()
     errors = []
-
     for feed in cfg["fallback_feeds"]:
         try:
             root = ET.fromstring(http_get(feed, timeout=20))
@@ -248,30 +188,46 @@ def fetch_fallback_items(cfg: dict) -> tuple[list[dict], str]:
                 continue
             seen.add(title)
             items.append({"title": title, "link": (it.findtext("link") or "").strip(), "dt": dt})
-
     items.sort(key=lambda x: x["dt"], reverse=True)
     return items[: cfg["fallback_max_items"]], " || ".join(errors)
 
+def norm_key(text: str) -> str:
+    return re.sub(r"[\W_]+", "", text or "")[:14]
+
+def merge_extra(news: list[str], extra: list[dict]) -> list[dict]:
+    """把中新网条目并进来，剔除与 60s 正文重复的部分"""
+    keys = " ".join(norm_key(n) for n in news)
+    return [it for it in extra
+            if not (len(norm_key(it["title"])) >= 8 and norm_key(it["title"]) in keys)]
+
+def item_md(it: dict) -> str:
+    return f"[{it['title']}]({it['link']}) — {it['dt'].strftime('%m-%d %H:%M')}"
+
+# ---------------- 日报版式 ----------------
+
+def render_md(title: str, intro: str, items: list[str], footers: list[str]) -> str:
+    """统一日报版式：# 标题 / > 导语 / ## 今日要闻 / 列表 / --- / 脚注"""
+    lines = [f"# {title}", ""]
+    if intro:
+        lines += [f"> {intro}", ""]
+    lines += ["## 今日要闻", ""] + [f"{i}. {s}" for i, s in enumerate(items, 1)]
+    lines += ["", "---", ""] + [f"- {f}" for f in footers]
+    return "\n".join(lines) + "\n"
 
 def render_fallback_md(items: list[dict], date_str: str, reason: str) -> str:
     intro = (f"60s 数据源今日尚未提供内容，以下为中新网滚动新闻自动聚合，"
              f"按发布时间倒序取前 {len(items)} 条，未做人工筛选。")
-    return render_md(
-        f"每日新闻 · {date_str}（{FALLBACK_MARK}）", intro,
-        [f"[{it['title']}]({it['link']}) — {it['dt'].strftime('%m-%d %H:%M')}" for it in items],
-        ["数据来源：中新网 RSS（www.chinanews.com.cn）", f"兜底原因：{reason}",
-         f"抓取时间：{now_str()}", "说明：60s 数据恢复后，本文件会被自动替换为正式日报"])
-
+    return render_md(f"每日新闻 · {date_str}（{FALLBACK_MARK}）", intro,
+                     [item_md(it) for it in items],
+                     ["数据来源：中新网 RSS（www.chinanews.com.cn）", f"兜底原因：{reason}",
+                      f"抓取时间：{now_str()}",
+                      "说明：60s 数据恢复后，本文件会被自动替换为正式日报"])
 
 def render_digest_md(date_str: str, data: dict, extras: list[dict],
                      image_rel: str | None) -> str:
     """60s 正文 + 中新网补充快讯合成一份日报，条目不再截断在 15 条"""
     news = [str(n).strip() for n in data["news"]]
-    items = news + [f"[{it['title']}]({it['link']}) — {it['dt'].strftime('%m-%d %H:%M')}"
-                    for it in extras]
-    footers = []
-    if data.get("link"):
-        footers.append(f"原文：{data['link']}")
+    footers = [f"原文：{data['link']}"] if data.get("link") else []
     if image_rel:
         footers.append(f"长图：{image_rel}")
     if data.get("created"):
@@ -281,8 +237,7 @@ def render_digest_md(date_str: str, data: dict, extras: list[dict],
         footers.append(f"补充快讯：中新网 RSS（{len(extras)} 条，按发布时间倒序）")
     footers.append(f"抓取时间：{now_str()}")
     return render_md(f"每天 60 秒读懂世界 · {date_str}", (data.get("tip") or "").strip(),
-                     items, footers)
-
+                     news + [item_md(it) for it in extras], footers)
 
 # ---------------- 落盘：日报 / 表格 / 状态 ----------------
 
@@ -295,7 +250,6 @@ def write_daily(date_str: str, content: str) -> str:
     log(f"已写入 {rel}")
     return rel
 
-
 def is_fallback_file(path: str) -> bool:
     try:
         with open(path, encoding="utf-8") as f:
@@ -303,19 +257,15 @@ def is_fallback_file(path: str) -> bool:
     except Exception:
         return False
 
-
 def csv_path() -> str:
     return rel_path(f"{DIRS['table']}/每日新闻.csv")
-
 
 def read_csv_rows() -> list[dict]:
     path = csv_path()
     if not os.path.exists(path):
         return []
     with open(path, encoding="utf-8-sig", newline="") as f:
-        return [{k: (row.get(k) or "") for k in CSV_HEADER}
-                for row in csv.DictReader(f) if row]
-
+        return [{k: (r.get(k) or "") for k in CSV_HEADER} for r in csv.DictReader(f) if r]
 
 def write_csv_rows(rows: list[dict]) -> None:
     rows.sort(key=lambda r: (r["日期"], r["类型"],
@@ -328,7 +278,6 @@ def write_csv_rows(rows: list[dict]) -> None:
         for r in rows:
             w.writerow([r["日期"], r["类型"], r["序号"], r["内容"], r["来源"] or "60s"])
 
-
 def upsert_csv(date_str: str, records: list[tuple[str, str, str, str]]) -> int:
     """records: (类型, 序号, 内容, 来源)；同日期旧行先删后写，保证幂等"""
     rows = [r for r in read_csv_rows() if r["日期"] != date_str]
@@ -336,7 +285,6 @@ def upsert_csv(date_str: str, records: list[tuple[str, str, str, str]]) -> int:
              for typ, idx, content, src in records]
     write_csv_rows(rows)
     return len(records)
-
 
 def load_state() -> dict:
     path = rel_path("state.json")
@@ -348,11 +296,9 @@ def load_state() -> dict:
             return {}
     return {}
 
-
 def save_state(state: dict) -> None:
     with open(rel_path("state.json"), "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
-
 
 def update_state(date_str: str, source: str) -> None:
     state = load_state()
@@ -364,21 +310,13 @@ def update_state(date_str: str, source: str) -> None:
     state["last_run"] = now_str()
     save_state(state)
 
-
 def mail_sent_before(date_str: str) -> bool:
     return date_str in (load_state().get("mail_sent") or {})
-
 
 def mark_mail_sent(date_str: str) -> None:
     state = load_state()
     state.setdefault("mail_sent", {})[date_str] = now_str()
     save_state(state)
-
-
-def _publish(date_str: str, md: str, records: list[tuple[str, str, str, str]], source: str) -> None:
-    write_daily(date_str, md)
-    upsert_csv(date_str, records)
-
 
 # ---------------- 数据保留（默认 14 天） ----------------
 
@@ -391,6 +329,13 @@ def dated_files(sub: str, ext: str):
         if m and name.lower().endswith(ext):
             yield m.group(1), os.path.join(folder, name)
 
+def remove_file(path: str) -> bool:
+    try:
+        os.remove(path)
+        return True
+    except OSError as e:
+        log(f"删除失败 {os.path.basename(path)}：{e}", "WARN")
+        return False
 
 def prune_old_data(keep_days: int, dry_run: bool = False) -> dict:
     """删除 keep_days 天以前的日报、长图、CSV 行和状态记录；keep_days <= 0 表示不清理"""
@@ -404,12 +349,8 @@ def prune_old_data(keep_days: int, dry_run: bool = False) -> dict:
         for day, path in dated_files(sub, ext):
             if day >= cutoff:
                 continue
-            if not dry_run:
-                try:
-                    os.remove(path)
-                except OSError as e:
-                    log(f"删除失败 {os.path.basename(path)}：{e}", "WARN")
-                    continue
+            if not dry_run and not remove_file(path):
+                continue
             stat[key] += 1
 
     rows = read_csv_rows()
@@ -434,23 +375,44 @@ def prune_old_data(keep_days: int, dry_run: bool = False) -> dict:
         f"状态 {stat['state']} 条")
     return stat
 
-
 # ---------------- 邮件 ----------------
 
 MAIL_CSS = ("font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;"
             "color:#1f2328;line-height:1.75;font-size:15px")
 MAIL_IMG = ('<img src="cid:dailyimage" alt="每日长图" '
             'style="width:100%;max-width:600px;border-radius:8px;margin-top:12px">')
-MAIL_OL = '<ol style="padding-left:20px;margin:12px 0 0">{}</ol>'
-LI_STYLE = "margin:0 0 10px"
-esc = html.escape
+IMG_ONLY = ('<div style="margin:0;padding:0"><img src="cid:dailyimage" alt="每日长图" '
+            'style="display:block;width:100%;max-width:600px;height:auto;border:0"></div>')
+LI = "margin:0 0 10px"
+MUTED = "color:#8b949e;font-size:12px"
+LINK = "color:#0969da;font-size:12px"
 
+def ol(inner: str) -> str:
+    return f'<ol style="padding-left:20px;margin:12px 0 0">{inner}</ol>'
+
+def li_news(it: dict) -> str:
+    """快讯列表项：标题 + 时间 + 原文链接"""
+    return (f'<li style="{LI}">{esc(it["title"])} '
+            f'<span style="{MUTED}">{it["dt"].strftime("%m-%d %H:%M")}</span><br>'
+            f'<a href="{esc(it["link"])}" style="{LINK}">原文</a></li>')
+
+def numbered(items: list[dict], start: int = 1) -> list[str]:
+    """纯文本版编号条目：标题 + 时间，下一行放链接"""
+    return [f"{start + i}. {it['title']}  {it['dt'].strftime('%m-%d %H:%M')}\n   {it['link']}"
+            for i, it in enumerate(items)]
+
+def head_html(kicker: str, title: str, sub: str = "", letter: bool = False) -> str:
+    style = "color:#8b949e;font-size:13px" + (";letter-spacing:.5px" if letter else "")
+    out = (f'<div style="{style}">{kicker}</div>'
+           f'<h1 style="font-size:21px;margin:6px 0 0;font-weight:600">{title}</h1>')
+    if sub:
+        out += f'<div style="color:#8b949e;font-size:13px;margin-top:4px">{sub}</div>'
+    return out
 
 def mail_configured(cfg: dict) -> bool:
     ec = cfg.get("email") or {}
     return bool(ec.get("enabled") and (ec.get("user") or "").strip()
                 and (ec.get("password") or "").strip() and (ec.get("recipients") or []))
-
 
 def send_mail(cfg: dict, subject: str, text_body: str, html_body: str,
               image_path: str | None = None) -> bool:
@@ -495,13 +457,11 @@ def send_mail(cfg: dict, subject: str, text_body: str, html_body: str,
     log(f"邮件已发送至 {', '.join(recips)}")
     return True
 
-
 def mail_shell(inner: str, footer: str) -> str:
     return (f'<div style="{MAIL_CSS}max-width:640px;margin:0 auto;padding:4px">'
             f"{inner}"
             f'<div style="margin-top:22px;padding-top:12px;border-top:1px solid #e5e7eb;'
             f'color:#8b949e;font-size:12px;line-height:1.6">{footer}</div></div>')
-
 
 def tip_block(tip: str) -> str:
     if not tip:
@@ -510,16 +470,22 @@ def tip_block(tip: str) -> str:
             f'border-left:3px solid #d0d7de;color:#57606a;font-size:14px">'
             f"{esc(tip)}</div>")
 
-
 def image_only_mail(cfg: dict, subject: str, image_rel: str | None) -> bool | None:
     """有长图且开启插图时，正文只放一张图；不适用返回 None 交由文字版处理"""
     path = rel_path(image_rel) if image_rel else None
     if path and os.path.exists(path) and (cfg.get("email") or {}).get("attach_image", True):
-        body = ('<div style="margin:0;padding:0"><img src="cid:dailyimage" alt="每日长图" '
-                'style="display:block;width:100%;max-width:600px;height:auto;border:0"></div>')
-        return send_mail(cfg, subject, subject, body, path)
+        return send_mail(cfg, subject, subject, IMG_ONLY, path)
     return None
 
+def mail_report(cfg: dict, subject: str, text_lines: list[str], kicker: str, title: str,
+                sub: str = "", tip: str = "", notice: str = "", list_html: str = "",
+                image_rel: str | None = None, extra_html: str = "", footer: str = "",
+                letter: bool = False) -> bool:
+    """日报 / 兜底版共用的邮件骨架：标题块 + 微语 + 导语 + 列表 + 长图 + 补充块"""
+    inner = (head_html(kicker, title, sub, letter) + tip_block(tip) + notice + list_html
+             + (MAIL_IMG if image_rel else "") + extra_html)
+    return send_mail(cfg, subject, "\n".join(text_lines), mail_shell(inner, footer),
+                     rel_path(image_rel) if image_rel else None)
 
 def mail_daily(cfg: dict, date_str: str, data: dict, image_rel: str | None,
                extras: list[dict] | None = None) -> bool:
@@ -537,120 +503,92 @@ def mail_daily(cfg: dict, date_str: str, data: dict, image_rel: str | None,
         lines += [f"微语：{tip}", ""]
     lines += [f"{i}. {n}" for i, n in enumerate(news, 1)]
     if extras:
-        lines += ["", f"补充快讯（中新网，{len(extras)} 条）："]
-        lines += [f"{len(news) + i}. {it['title']}  {it['dt'].strftime('%m-%d %H:%M')}\n"
-                  f"   {it['link']}" for i, it in enumerate(extras, 1)]
+        lines += ["", f"补充快讯（中新网，{len(extras)} 条）："] + numbered(extras, len(news) + 1)
     if data.get("link"):
         lines += ["", f"原文：{data['link']}"]
     src = "数据来源：vikiboss/60s-static-host" + ("、中新网 RSS" if extras else "")
     lines += ["", src, f"抓取时间：{now_str()}"]
 
-    items_html = "".join(f'<li style="{LI_STYLE}">{esc(n)}</li>' for n in news)
     extra_html = ""
     if extras:
         extra_html = ('<div style="margin-top:26px;color:#8b949e;font-size:13px">'
                       f'补充快讯 · 中新网（{len(extras)} 条）</div>'
-                      + MAIL_OL.format("".join(
-                          f'<li style="{LI_STYLE}">{esc(it["title"])} '
-                          f'<span style="color:#8b949e;font-size:12px">'
-                          f'{it["dt"].strftime("%m-%d %H:%M")}</span><br>'
-                          f'<a href="{esc(it["link"])}" style="color:#0969da;font-size:12px">'
-                          f'原文</a></li>' for it in extras)))
-    image_html = MAIL_IMG if image_rel else ""
-    inner = (f'<div style="color:#8b949e;font-size:13px;letter-spacing:.5px">每日新闻</div>'
-             f'<h1 style="font-size:21px;margin:6px 0 0;font-weight:600">每天 60 秒读懂世界</h1>'
-             f'<div style="color:#8b949e;font-size:13px;margin-top:4px">{date_str}</div>'
-             f"{tip_block(tip)}"
-             f"{MAIL_OL.format(items_html)}{image_html}{extra_html}")
+                      + ol("".join(li_news(it) for it in extras)))
     footer = ""
     if data.get("link"):
         footer += f'<a href="{esc(data["link"])}" style="color:#0969da">查看原文</a><br>'
     footer += esc(src) + "<br>" + f"抓取时间：{now_str()}"
-    return send_mail(cfg, subject, "\n".join(lines), mail_shell(inner, footer),
-                     rel_path(image_rel) if image_rel else None)
-
+    return mail_report(cfg, subject, lines, "每日新闻", "每天 60 秒读懂世界", date_str,
+                       tip=tip, list_html=ol("".join(f'<li style="{LI}">{esc(n)}</li>'
+                                                     for n in news)),
+                       image_rel=image_rel, extra_html=extra_html, footer=footer, letter=True)
 
 def mail_fallback(cfg: dict, date_str: str, items: list[dict], reason: str) -> bool:
     subject = f"每日新闻 · {date_str}（兜底源）"
     lines = [subject, "", "60s 尚未提供当日内容，以下为中新网滚动新闻自动聚合：", ""]
-    lines += [f"{i}. {it['title']}  {it['dt'].strftime('%m-%d %H:%M')}\n   {it['link']}"
-              for i, it in enumerate(items, 1)]
-
-    items_html = "".join(
-        f'<li style="{LI_STYLE}">{esc(it["title"])} '
-        f'<span style="color:#8b949e;font-size:12px">{it["dt"].strftime("%m-%d %H:%M")}</span><br>'
-        f'<a href="{esc(it["link"])}" style="color:#0969da;font-size:12px">原文</a></li>'
-        for it in items)
-    inner = (f'<div style="color:#8b949e;font-size:13px">每日新闻 · 兜底版</div>'
-             f'<h1 style="font-size:21px;margin:6px 0 0;font-weight:600">{date_str}</h1>'
-             f'<div style="margin:14px 0;padding:12px 16px;background:#fff8e6;'
-             f'border-left:3px solid #f0b429;color:#7a5c00;font-size:13px">'
-             f"60s 数据源今日尚未更新，以下内容取自中新网滚动新闻，未做人工筛选。</div>"
-             f"{MAIL_OL.format(items_html)}")
+    lines += numbered(items)
+    notice = ('<div style="margin:14px 0;padding:12px 16px;background:#fff8e6;'
+              'border-left:3px solid #f0b429;color:#7a5c00;font-size:13px">'
+              "60s 数据源今日尚未更新，以下内容取自中新网滚动新闻，未做人工筛选。</div>")
     footer = f"兜底原因：{esc(reason)}<br>数据来源：中新网 RSS<br>抓取时间：{now_str()}"
-    return send_mail(cfg, subject, "\n".join(lines), mail_shell(inner, footer))
-
+    return mail_report(cfg, subject, lines, "每日新闻 · 兜底版", date_str, notice=notice,
+                       list_html=ol("".join(li_news(it) for it in items)), footer=footer)
 
 def parse_md(md: str) -> dict:
     """从日报 md 里取出标题、微语、条目、脚注和长图路径（用于 --mail-resend）"""
     out = {"title": "", "tip": "", "items": [], "footers": [], "image": None}
     for raw in md.splitlines():
-        line = raw.strip()
-        if not line or line.startswith(("## ", "##".strip() + " ")) or line == "---" \
-                or line.startswith("!"):
+        s = raw.strip()
+        if not s or s.startswith(("## ", "!")) or s == "---":
             continue
-        if line.startswith("# "):
-            out["title"] = out["title"] or line[2:].strip()
-        elif line.startswith("> "):
-            out["tip"] = out["tip"] or line[2:].strip()
-        elif line.startswith("- "):
-            body = line[2:].strip()
+        if s.startswith("# "):
+            out["title"] = out["title"] or s[2:].strip()
+        elif s.startswith("> "):
+            out["tip"] = out["tip"] or s[2:].strip()
+        elif s.startswith("- "):
+            body = s[2:].strip()
             if body.startswith("长图："):
                 out["image"] = body.split("：", 1)[1].strip()
             else:
                 out["footers"].append(body)
         else:
-            out["items"].append(line)
+            out["items"].append(s)
     return out
-
 
 def mail_from_md(cfg: dict, date_str: str, md: str) -> bool:
     """把已生成的日报 md 转成邮件发出（用于 --mail-resend）"""
     parsed = parse_md(md)
+    has_extra = any(f.startswith("补充快讯") for f in parsed["footers"])
     subject = parsed["title"] or f"每日新闻 · {date_str}"
     if FALLBACK_MARK in md[:400] and "兜底" not in subject:
         subject += "（兜底源）"
-
-    sent = image_only_mail(cfg, subject, parsed["image"])
-    if sent is not None:
-        return sent
+    if not has_extra:  # 合并版必须带上快讯正文，不能只发一张长图
+        sent = image_only_mail(cfg, subject, parsed["image"])
+        if sent is not None:
+            return sent
 
     text_lines = [subject, ""]
     if parsed["tip"]:
         text_lines += [f"微语：{parsed['tip']}", ""]
     text_lines += parsed["items"]
-
     items_html = "".join(f'<div style="margin:0 0 8px">{esc(it)}</div>'
                          for it in parsed["items"])
-    image_html = MAIL_IMG if parsed["image"] else ""
-    inner = (f'<h1 style="font-size:20px;margin:0 0 4px;font-weight:600">'
-             f'{esc(subject)}</h1>'
-             f"{tip_block(parsed['tip'])}{items_html}{image_html}")
+    inner = (f'<h1 style="font-size:20px;margin:0 0 4px;font-weight:600">{esc(subject)}</h1>'
+             f"{tip_block(parsed['tip'])}{items_html}"
+             f'{MAIL_IMG if parsed["image"] else ""}')
     footer = "<br>".join(esc(f) for f in parsed["footers"]) or f"发送时间：{now_str()}"
     return send_mail(cfg, subject, "\n".join(text_lines), mail_shell(inner, footer))
-
 
 def mail_alert(cfg: dict, date_str: str, detail: str) -> None:
     if not (cfg.get("email") or {}).get("send_on_failure", True):
         return
     subject = f"【抓取失败】每日新闻 · {date_str}"
     text_body = f"{now_str()} 每日新闻抓取失败\n目标日期：{date_str}\n原因：{detail}\n"
-    inner = (f'<h2 style="font-size:18px;margin:0 0 8px;color:#cf222e">每日新闻抓取失败</h2>'
+    inner = ('<h2 style="font-size:18px;margin:0 0 8px;color:#cf222e">每日新闻抓取失败</h2>'
              f'<div style="font-size:14px">目标日期：{date_str}</div>'
              f'<pre style="white-space:pre-wrap;background:#f6f8fa;padding:12px;'
              f'border-radius:6px;font-size:12px;color:#57606a">{esc(detail)}</pre>')
     send_mail(cfg, subject, text_body, mail_shell(inner, f"抓取时间：{now_str()}"))
-
 
 # ---------------- 告警 ----------------
 
@@ -671,7 +609,6 @@ def send_webhook(cfg: dict, text: str) -> None:
     except Exception as e:
         log(f"webhook 推送失败：{e}", "WARN")
 
-
 def raise_alert(cfg: dict, date_str: str, detail: str) -> None:
     stamp = datetime.now(CST).strftime("%Y-%m-%d_%H%M")
     path = rel_path(f"{DIRS['logs']}/告警-{date_str}-{stamp}.txt")
@@ -688,14 +625,12 @@ def raise_alert(cfg: dict, date_str: str, detail: str) -> None:
     except Exception as e:
         log(f"告警邮件发送异常：{e}", "WARN")
 
-
 # ---------------- 主流程 ----------------
 
 def mail_once(cfg: dict, date_str: str, send) -> None:
     """当天日报只发一次信"""
     if date_str == today_str() and not mail_sent_before(date_str) and send():
         mark_mail_sent(date_str)
-
 
 def process_date(date_str: str, cfg: dict, force: bool, retry: bool,
                  critical: bool = True, force_fallback: bool = False) -> bool:
@@ -706,15 +641,13 @@ def process_date(date_str: str, cfg: dict, force: bool, retry: bool,
             return True
         log(f"{date_str} 现有文件是兜底版，尝试升级为正式日报")
 
-    # 1) 60s 主源
     data, last_err = (None, "")
-    if not force_fallback:
+    if not force_fallback:  # 1) 60s 主源
         data, last_err = fetch_60s(date_str, cfg, retry)
 
     if data:
         image_rel = download_image(data, date_str) if cfg["download_image"] else None
         news = [str(n).strip() for n in data["news"]]
-
         # 60s 正文之外再并一段中新网快讯；历史日期不回补当日之外的快讯
         extras: list[dict] = []
         if cfg.get("merge_fallback", True) and date_str == today_str():
@@ -723,25 +656,24 @@ def process_date(date_str: str, cfg: dict, force: bool, retry: bool,
                 log(f"补充源部分失败：{fb_err}", "WARN")
             extras = merge_extra(news, raw)
             log(f"已合并中新网快讯 {len(extras)} 条（与 60s 去重后）")
-
         records = [("新闻", str(i), n, "60s") for i, n in enumerate(news, 1)]
         records += [("快讯", str(i), it["title"], "中新网") for i, it in enumerate(extras, 1)]
         if data.get("tip"):
             records.append(("微语", "", data["tip"].strip(), "60s"))
-        _publish(date_str, render_digest_md(date_str, data, extras, image_rel), records, "60s")
+        write_daily(date_str, render_digest_md(date_str, data, extras, image_rel))
+        upsert_csv(date_str, records)
         update_state(date_str, "60s")
         mail_once(cfg, date_str, lambda: mail_daily(cfg, date_str, data, image_rel, extras))
         return True
 
-    # 2) 中新网兜底
-    if cfg.get("fallback_enabled", True):
+    if cfg.get("fallback_enabled", True):  # 2) 中新网兜底
         log(f"{date_str} 主源不可用，尝试中新网 RSS 兜底", "WARN")
         items, fb_err = fetch_fallback_items(cfg)
         if items:
             reason = "60s 数据源未获取到当日内容"
-            records = [("新闻", str(i), it["title"], "中新网")
-                       for i, it in enumerate(items, 1)]
-            _publish(date_str, render_fallback_md(items, date_str, reason), records, "fallback")
+            write_daily(date_str, render_fallback_md(items, date_str, reason))
+            upsert_csv(date_str, [("新闻", str(i), it["title"], "中新网")
+                                  for i, it in enumerate(items, 1)])
             update_state(date_str, "fallback")
             log(f"已用兜底源生成 {date_str}，共 {len(items)} 条", "WARN")
             mail_once(cfg, date_str, lambda: mail_fallback(cfg, date_str, items, reason))
@@ -754,21 +686,16 @@ def process_date(date_str: str, cfg: dict, force: bool, retry: bool,
     log(f"{date_str} 无数据（历史日期不告警）：{last_err}", "WARN")
     return True
 
-
 def send_test_mail(cfg: dict) -> int:
     if not mail_configured(cfg):
         log("邮件未配置：请先填写 config.json 的 email 段（enabled / user / password / recipients）",
             "ERROR")
         return 2
-    demo = {
-        "news": [f"这是第 {i} 条测试内容，用于确认邮件排版与换行正常。" for i in range(1, 4)],
-        "tip": "测试邮件，无需处理。",
-        "link": "",
-    }
+    demo = {"news": [f"这是第 {i} 条测试内容，用于确认邮件排版与换行正常。" for i in range(1, 4)],
+            "tip": "测试邮件，无需处理。", "link": ""}
     ok = mail_daily(cfg, f"{today_str()} 测试", demo, None)
     log("测试邮件发送成功" if ok else "测试邮件发送失败", "INFO" if ok else "ERROR")
     return 0 if ok else 1
-
 
 def resend_mail(cfg: dict, target: str) -> int:
     md_path = rel_path(f"{DIRS['daily']}/{target}.md")
@@ -781,7 +708,6 @@ def resend_mail(cfg: dict, target: str) -> int:
     if ok:
         mark_mail_sent(target)
     return 0 if ok else 1
-
 
 def main() -> int:
     global DIRS, LOG_FILE
@@ -846,7 +772,6 @@ def main() -> int:
         return 2
     log("全部完成")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
